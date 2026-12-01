@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="sq" id="s1" onclick="play(0)"></div>
+<div class="sq" id="s2" onclick="play(1)"></div>
+<div class="sq" id="s3" onclick="play(2)"></div>
+
+<div id="big" onclick="stop()"></div>
+<audio id="audio"></audio>
+
+<script>
+  var songs = ["blossom", "dullscythe", "look at the sky"];
+
+  var big = document.getElementById('big');
+  var audio = document.getElementById('audio');
+
+  function play(n) {
+    big.style.backgroundImage = 'url("images/' + songs[n] + '.png")';
+    big.style.display = 'block';
+    audio.src = 'audio/' + songs[n] + '.mp3';
+    audio.play();
+  }
+
+  function stop() {
+    big.style.display = 'none';
+    audio.pause();
+  }
+</script>
+
+</body>
+</html>
