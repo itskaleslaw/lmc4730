@@ -5,29 +5,37 @@
 </head>
 <body>
 
-<div class="sq" id="s1" onclick="play(0)"></div>
-<div class="sq" id="s2" onclick="play(1)"></div>
-<div class="sq" id="s3" onclick="play(2)"></div>
-
-<div id="big" onclick="stop()"></div>
+<div class="stage">
+  <div class="sq" id="s1" onclick="toggle(0)"></div>
+  <div class="sq" id="s2" onclick="toggle(1)"></div>
+  <div class="sq" id="s3" onclick="toggle(2)"></div>
+</div>
 <audio id="audio"></audio>
 
 <script>
   var songs = ["blossom", "dullscythe", "look at the sky"];
-
-  var big = document.getElementById('big');
+  var fragments = document.querySelectorAll('.sq');
   var audio = document.getElementById('audio');
+  var current = null;
 
-  function play(n) {
-    big.style.backgroundImage = 'url("images/' + songs[n] + '.png")';
-    big.style.display = 'block';
+  function toggle(n) {
+    if (current === n) close();
+    else if (current === null) open(n);
+  }
+
+  function open(n) {
+    current = n;
+    fragments[n].classList.add('expanded');
+    fragments.forEach(function (f, i) { if (i !== n) f.classList.add('hidden'); });
     audio.src = 'audio/' + songs[n] + '.mp3';
     audio.play();
   }
 
-  function stop() {
-    big.style.display = 'none';
+  function close() {
+    fragments[current].classList.remove('expanded');
+    fragments.forEach(function (f) { f.classList.remove('hidden'); });
     audio.pause();
+    current = null;
   }
 </script>
 
