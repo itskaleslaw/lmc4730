@@ -6,12 +6,31 @@ const MOUSE_PUSH    = 0.8;    // scales mouse velocity into blade sway
 const SWAY_DECAY    = 0.90;
 const VEL_CAP       = 40;     // clamp fast mouse flings
 const GROUND_FRAC   = 0.17;   // horizon vertical position (0..1 from top)
+const HORIZON_AMP   = 0.028;  // max rise of rolling hills above flat horizon, as fraction of height
+const HORIZON_FREQ  = 0.0022; // noise frequency along x — lower = wider hills
+const LAKE_EDGE_PAD = 1.15;   // max radial puff of the lake's noise shoreline (shared by draw + hit + blade exclusion)
 
-// clouds use yFrac (sky); ground items use depth. order back-to-front.
+// track name -> base filename (used for both audio and cover)
+const TRACKS = {
+  dullscythe: 'dullscythe',
+  blossom:    'blossom',
+  sky:        'look at the sky',
+  alive:      'trying to feel alive',
+  unfold:     'unfold',
+  mirror:     'mirror',
+  comforting: 'something comforting',
+};
+
+// sky items use yFrac; ground items use depth. order back-to-front.
+// layer: 'back' draws before the ground; 'ground' draws after ground but before blades; otherwise after blades.
 const items = [
-  { kind: 'cloud',   xFrac: 0.65, yFrac: 0.07, scale: 1.3, pushRadius: 0,   track: 'sky' },
-  { kind: 'blossom', xFrac: 0.28, depth: 0.5,  scale: 1.0, pushRadius: 90,  track: 'blossom' },
-  { kind: 'scythe',  xFrac: 0.78, depth: 0.72, scale: 1.0, pushRadius: 120, track: 'dullscythe' },
+  { kind: 'sun',      xFrac: 0.47, yFrac: 0.15,        scale: 1.0, pushRadius: 0,   track: 'comforting', layer: 'back' },
+  { kind: 'mountain', xFrac: 0.12, yFrac: GROUND_FRAC, scale: 1.0, pushRadius: 0,   track: 'alive', layer: 'back' },
+  { kind: 'lake',     xFrac: 0.17, depth: 0.22,        scale: 1.0, rx: 220, ry: 50, pushRadius: 0, track: 'unfold', layer: 'ground' },
+  { kind: 'cloud',    xFrac: 0.65, yFrac: 0.07,        scale: 1.3, pushRadius: 0,   track: 'sky' },
+  { kind: 'blossom',  xFrac: 0.28, depth: 0.5,         scale: 1.0, pushRadius: 90,  track: 'blossom' },
+  { kind: 'mirror',   xFrac: 0.85, depth: 0.30,        scale: 1.0, pushRadius: 45,  track: 'mirror' },
+  { kind: 'scythe',   xFrac: 0.78, depth: 0.72,        scale: 1.0, pushRadius: 120, track: 'dullscythe' },
 ];
 
 let blades = [];
@@ -21,12 +40,10 @@ let nowPlaying = null;
 
 function setup() {
   createCanvas(windowWidth, windowHeight);
-  audioEls.dullscythe = makeAudio('audio/dullscythe.mp3');
-  audioEls.blossom    = makeAudio('audio/blossom.mp3');
-  audioEls.sky        = makeAudio('audio/look at the sky.mp3');
-  covers.dullscythe   = makeImage('images/dullscythe.png');
-  covers.blossom      = makeImage('images/blossom.png');
-  covers.sky          = makeImage('images/look at the sky.png');
+  for (const [name, file] of Object.entries(TRACKS)) {
+    audioEls[name] = makeAudio(`audio/${file}.mp3`);
+    covers[name]   = makeImage(`images/${file}.png`);
+  }
   layoutItems();
   seedBlades();
 }
@@ -50,28 +67,51 @@ function makeImage(src) {
   return img;
 }
 
+// Local horizon curve — noise-driven rolling hills. Only rises above the flat line
+// (returns y <= flat horizon) so the ground always extends at least to GROUND_FRAC,
+// keeping mountain bases (anchored to flat horizon) from floating in sky.
+function horizonAt(x) {
+  const base = height * GROUND_FRAC;
+  return base - noise(x * HORIZON_FREQ, 1000) * (height * HORIZON_AMP);
+}
+
 function layoutItems() {
-  const horizonY = height * GROUND_FRAC;
-  const groundH  = height - horizonY;
   for (const it of items) {
     it.x = width * it.xFrac;
-    it.y = it.yFrac !== undefined
-      ? height * it.yFrac
-      : horizonY + it.depth * groundH;
+    if (it.yFrac !== undefined) {
+      it.y = height * it.yFrac;
+    } else {
+      const h = horizonAt(it.x);
+      it.y = h + it.depth * (height - h);
+    }
   }
+}
+
+function insideLake(x, y) {
+  for (const it of items) {
+    if (it.kind !== 'lake') continue;
+    const s = it.scale || 1;
+    const dx = (x - it.x) / (it.rx * s * LAKE_EDGE_PAD);
+    const dy = (y - it.y) / (it.ry * s * LAKE_EDGE_PAD);
+    if (dx * dx + dy * dy < 1) return true;
+  }
+  return false;
 }
 
 function seedBlades() {
   blades = [];
-  const horizonY = height * GROUND_FRAC;
-  const groundH  = height - horizonY;
-  const count = Math.floor((width * groundH) / BLADE_DENSITY);
+  const flatHorizon = height * GROUND_FRAC;
+  const count = Math.floor((width * (height - flatHorizon)) / BLADE_DENSITY);
 
   for (let i = 0; i < count; i++) {
-    const y = horizonY + random(0, groundH + 20);
-    const depth = constrain((y - horizonY) / groundH, 0, 1);
+    const x = random(-20, width + 20);
+    const localHorizon = horizonAt(x);
+    const localGroundH = height - localHorizon;
+    const y = localHorizon + random(0, localGroundH + 20);
+    if (insideLake(x, y)) continue;
+    const depth = constrain((y - localHorizon) / localGroundH, 0, 1);
     blades.push({
-      x: random(-20, width + 20),
+      x,
       baseY: y,
       h: random(55, 115) * lerp(0.4, 1.5, depth),
       w: lerp(1.2, 3.2, depth),
@@ -87,27 +127,35 @@ function seedBlades() {
 }
 
 function draw() {
-  drawBackdrop();
+  drawSky();
+  drawItems('back');
+  drawGround();
+  drawItems('ground');
   drawBlades();
-  drawItems();
+  drawItems('front');
   drawAlbumCover();
 }
 
-function drawBackdrop() {
+function drawSky() {
+  const flatHorizon = height * GROUND_FRAC;
+  drawingContext.fillStyle = vgradient(0, flatHorizon, '#b5bfe1', '#fddeebf5');
+  drawingContext.fillRect(0, 0, width, height);
+}
+
+function drawGround() {
   const ctx = drawingContext;
-  const horizonY = height * GROUND_FRAC;
+  const flatHorizon = height * GROUND_FRAC;
+  ctx.fillStyle = vgradient(flatHorizon, height, '#71b471', '#9edb8a');
 
-  const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
-  sky.addColorStop(0, '#b5d4e1');
-  sky.addColorStop(1, '#f8e9bc');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, width, horizonY);
-
-  const ground = ctx.createLinearGradient(0, horizonY, 0, height);
-  ground.addColorStop(0, '#4b9a4b');
-  ground.addColorStop(1, '#7ad166');
-  ctx.fillStyle = ground;
-  ctx.fillRect(0, horizonY, width, height - horizonY);
+  ctx.beginPath();
+  const step = 6;
+  ctx.moveTo(0, horizonAt(0));
+  for (let x = step; x <= width; x += step) ctx.lineTo(x, horizonAt(x));
+  ctx.lineTo(width, horizonAt(width));
+  ctx.lineTo(width, height);
+  ctx.lineTo(0, height);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function drawBlades() {
@@ -148,9 +196,9 @@ function drawBlades() {
     const midX = (b.x + tipX) * 0.5;
     const midY = b.baseY - b.h * 0.55;
 
-    const r  = 85 + b.shade * 0.4 + b.depth * 30;
-    const g  = 165 + b.shade + b.depth * 60;
-    const bl = 85 + b.shade * 0.3 + b.depth * 20;
+    const r  = 112 + b.shade * 0.4 + b.depth * 30;
+    const g  = 180 + b.shade + b.depth * 50;
+    const bl = 107 + b.shade * 0.3 + b.depth * 20;
 
     ctx.fillStyle = `rgb(${r | 0}, ${g | 0}, ${bl | 0})`;
     ctx.beginPath();
@@ -162,12 +210,114 @@ function drawBlades() {
   }
 }
 
-function drawItems() {
+const drawers = {
+  sun:      drawSun,
+  mountain: drawMountain,
+  lake:     drawLake,
+  cloud:    drawCloud,
+  blossom:  drawBlossom,
+  mirror:   drawMirror,
+  scythe:   drawScythe,
+};
+
+function drawItems(layer) {
   for (const it of items) {
-    if (it.kind === 'scythe') drawScythe(it);
-    else if (it.kind === 'blossom') drawBlossom(it);
-    else if (it.kind === 'cloud') drawCloud(it);
+    if ((it.layer || 'front') === layer) drawers[it.kind](it);
   }
+}
+
+function drawSun(it) {
+  const ctx = drawingContext;
+  const s = it.scale || 1;
+  const r = 70 * s;
+
+  // soft warm halo extending well beyond the disc
+  const outerR = r * 2.5;
+  const halo = ctx.createRadialGradient(it.x, it.y, r * 0.75, it.x, it.y, outerR);
+  halo.addColorStop(0, 'rgba(250, 221, 195, 0.40)');
+  halo.addColorStop(1, 'rgba(250, 221, 195, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(it.x, it.y, outerR, 0, TWO_PI);
+  ctx.fill();
+
+  // pastel disc — soft cream center into muted peach edge
+  const disc = ctx.createRadialGradient(it.x, it.y - r * 0.2, r * 0.25, it.x, it.y, r);
+  disc.addColorStop(0, '#f8f1cf');
+  disc.addColorStop(1, '#f7d989');
+  ctx.fillStyle = disc;
+  ctx.beginPath();
+  ctx.arc(it.x, it.y, r, 0, TWO_PI);
+  ctx.fill();
+
+  it.hit = { cx: it.x, cy: it.y, r: r * 1.15 };
+}
+
+function drawMountain(it) {
+  const ctx = drawingContext;
+  const horizonY = height * GROUND_FRAC;
+  const s = it.scale || 1;
+
+  // peakH is a fraction of sky height; ox/w are px scaled by s.
+  const peaks = [
+    { ox: -100, w: 380, peakH: 0.95, color: '#7887a5' },
+    { ox:  150, w: 240, peakH: 0.58, color: '#8e99b4' },
+  ];
+
+  for (const p of peaks) {
+    const h = horizonY * p.peakH;
+    const halfW = p.w * s * 0.5;
+    const cx = it.x + p.ox * s;
+    const apexY = it.y - h;
+
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.moveTo(cx - halfW, it.y);
+    ctx.quadraticCurveTo(cx - halfW * 0.35, it.y - h * 0.75, cx, apexY);
+    ctx.quadraticCurveTo(cx + halfW * 0.35, it.y - h * 0.75, cx + halfW, it.y);
+    ctx.closePath();
+    ctx.fill();
+
+    // snow cap near the peak
+    const capH = h * 0.26;
+    const capBaseY = apexY + capH;
+    const capHalf = halfW * 0.26;
+    ctx.fillStyle = '#eef2fb';
+    ctx.beginPath();
+    ctx.moveTo(cx - capHalf, capBaseY);
+    ctx.quadraticCurveTo(cx - capHalf * 0.3, capBaseY + capH * 0.35, cx, capBaseY + capH * 0.5);
+    ctx.quadraticCurveTo(cx + capHalf * 0.3, capBaseY + capH * 0.35, cx + capHalf, capBaseY);
+    ctx.lineTo(cx, apexY);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  it.hit = { cx: it.x, cy: it.y - horizonY * 0.45, r: 320 * s };
+}
+
+function drawLake(it) {
+  const ctx = drawingContext;
+  const s = it.scale || 1;
+  const rx = it.rx * s;
+  const ry = it.ry * s;
+
+  ctx.fillStyle = vgradient(it.y - ry, it.y + ry, '#5997c3', '#98c3de');
+
+  // organic shoreline: perturb a ring of points around the ellipse with noise
+  const steps = 48;
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * TWO_PI;
+    const r = 0.85 + noise(Math.cos(a) * 1.5 + 10, Math.sin(a) * 1.5 + 10) * 0.3;
+    const px = it.x + Math.cos(a) * rx * r;
+    const py = it.y + Math.sin(a) * ry * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  it.hit = { cx: it.x, cy: it.y, rx: rx * LAKE_EDGE_PAD, ry: ry * LAKE_EDGE_PAD };
 }
 
 function drawCloud(it) {
@@ -195,7 +345,7 @@ function drawCloud(it) {
 
 function drawBlossom(it) {
   const ctx = drawingContext;
-  const s = it.scale * lerp(0.7, 1.3, it.depth);
+  const s = depthScale(it);
 
   const stemBase = { x: it.x, y: it.y };
   const center   = { x: it.x - 6 * s, y: it.y - 70 * s };
@@ -211,7 +361,7 @@ function drawBlossom(it) {
   const petalCount = 5;
   const petalLen = 26 * s;
   const petalWid = 15 * s;
-  ctx.fillStyle = '#f09ec4';
+  ctx.fillStyle = '#df93b6';
   for (let i = 0; i < petalCount; i++) {
     const a = (TWO_PI / petalCount) * i - PI / 2;
     const px = center.x + Math.cos(a) * petalLen * 0.5;
@@ -221,7 +371,7 @@ function drawBlossom(it) {
     ctx.fill();
   }
 
-  ctx.fillStyle = '#f5c43c';
+  ctx.fillStyle = '#e4b638';
   ctx.beginPath();
   ctx.arc(center.x, center.y, 9 * s, 0, TWO_PI);
   ctx.fill();
@@ -229,9 +379,66 @@ function drawBlossom(it) {
   it.hit = { cx: center.x, cy: center.y, r: petalLen * 1.2 };
 }
 
+function drawMirror(it) {
+  const ctx = drawingContext;
+  const s = depthScale(it);
+
+  const bodyW  = 90 * s;
+  const bodyH  = 130 * s;
+  const frameT = 7 * s;
+  const standH = 36 * s;
+  const bottomY = it.y - standH;
+  const centerY = bottomY - bodyH * 0.5;
+  const innerRx = bodyW * 0.5 - frameT;
+  const innerRy = bodyH * 0.5 - frameT;
+
+  // wooden stand + base
+  ctx.strokeStyle = '#5a4a38';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4 * s;
+  strokeLine({ x: it.x, y: it.y }, { x: it.x, y: bottomY });
+  ctx.fillStyle = '#5a4a38';
+  ctx.beginPath();
+  ctx.ellipse(it.x, it.y, 14 * s, 4 * s, 0, 0, TWO_PI);
+  ctx.fill();
+
+  // light-blue frame
+  ctx.fillStyle = '#9ec3d8';
+  ctx.beginPath();
+  ctx.ellipse(it.x, centerY, bodyW * 0.5, bodyH * 0.5, 0, 0, TWO_PI);
+  ctx.fill();
+
+  // bright light-blue reflective surface
+  ctx.fillStyle = vgradient(centerY - innerRy, centerY + innerRy, '#e2f0f8', '#bedae8');
+  ctx.beginPath();
+  ctx.ellipse(it.x, centerY, innerRx, innerRy, 0, 0, TWO_PI);
+  ctx.fill();
+
+  // pupil that tracks the cursor — clamped to stay inside the inner ellipse,
+  // pinned to the far edge when the cursor is beyond the mirror's reach
+  const FOLLOW = 0.3;   // how strongly the pupil tracks cursor position
+  const MAX_OFF = 0.55; // max fraction of inner radius the pupil can offset by
+  let offX = (mouseX - it.x) * FOLLOW;
+  let offY = (mouseY - centerY) * FOLLOW;
+  const edge = Math.sqrt((offX / (innerRx * MAX_OFF)) ** 2 + (offY / (innerRy * MAX_OFF)) ** 2);
+  if (edge > 1) { offX /= edge; offY /= edge; }
+  const px = it.x + offX;
+  const py = centerY + offY;
+
+  // pupil is a hair lighter than the brightest part of the surface — you almost
+  // can't see it until it drifts over the darker bottom of the gradient
+  const pupilR = 6 * s;
+  ctx.fillStyle = '#ecf5fb';
+  ctx.beginPath();
+  ctx.arc(px, py, pupilR, 0, TWO_PI);
+  ctx.fill();
+
+  it.hit = { cx: it.x, cy: centerY, rx: bodyW * 0.55, ry: bodyH * 0.55 };
+}
+
 function drawScythe(it) {
   const ctx = drawingContext;
-  const s = it.scale * lerp(0.7, 1.3, it.depth);
+  const s = depthScale(it);
 
   const butt      = { x: it.x + 90 * s,  y: it.y + 70 * s  };
   const neck      = { x: it.x - 40 * s,  y: it.y - 110 * s };
@@ -276,7 +483,7 @@ function drawAlbumCover() {
   if (!nowPlaying) return;
   const img = covers[nowPlaying];
   if (!img || !img.complete) return;
-  const size = min(width, height) * 0.14;
+  const size = min(width, height) * 0.40;
   drawingContext.drawImage(img, 24, 24, size, size);
 }
 
@@ -288,6 +495,19 @@ function strokeLine(a, b) {
   ctx.stroke();
 }
 
+// Perspective scale for ground items: closer to the viewer (higher depth) = bigger.
+function depthScale(it) {
+  return it.scale * lerp(0.7, 1.3, it.depth);
+}
+
+// Two-stop vertical linear gradient. Used for sky, ground, lake, mirror surface.
+function vgradient(y0, y1, c0, c1) {
+  const g = drawingContext.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, c0);
+  g.addColorStop(1, c1);
+  return g;
+}
+
 function perpendicular(a, b) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -295,13 +515,21 @@ function perpendicular(a, b) {
   return [-dy / len, dx / len];
 }
 
+// Returns true if (x, y) is inside the hit zone. Supports an ellipse hit
+// ({cx, cy, rx, ry}) or a circle hit ({cx, cy, r}).
+function hitTest(hit, x, y) {
+  if (!hit) return false;
+  if (hit.rx !== undefined) {
+    return ((x - hit.cx) / hit.rx) ** 2 + ((y - hit.cy) / hit.ry) ** 2 < 1;
+  }
+  return (x - hit.cx) ** 2 + (y - hit.cy) ** 2 < hit.r * hit.r;
+}
+
 function mousePressed() {
-  for (const it of items) {
-    if (!it.hit) continue;
-    const dx = mouseX - it.hit.cx;
-    const dy = mouseY - it.hit.cy;
-    if (dx * dx + dy * dy < it.hit.r * it.hit.r) {
-      toggleTrack(it.track);
+  // front-to-back so the topmost item wins when hit zones overlap
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (hitTest(items[i].hit, mouseX, mouseY)) {
+      toggleTrack(items[i].track);
       return;
     }
   }
