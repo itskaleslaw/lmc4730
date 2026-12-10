@@ -21,6 +21,22 @@ const TRACKS = {
   comforting: 'something comforting',
 };
 
+// per-track tint: color washes the canvas and a matching halo appears around the playing item
+const TRACK_TINTS = {
+  dullscythe: { color: '#bd8feb', alpha: 0.35 },  // moody purple
+  blossom:    { color: '#f6b6d3', alpha: 0.30 },  // pink
+  sky:        { color: '#a2d5f7', alpha: 0.35 },  // light blue
+  alive:      { color: '#f4c48a', alpha: 0.35 },  // warm amber
+  unfold:     { color: '#4a8fbd', alpha: 0.35 },  // calm blue
+  mirror:     { color: '#c0ccd4', alpha: 0.40 },  // cool grey
+  comforting: { color: '#d0e27e', alpha: 0.30 },  // green
+};
+
+const TINT_FADE   = 0.06;  // per-frame lerp toward target (higher = snappier)
+const GLOW_INNER  = 0.85;  // fraction of hit radius where glow is strongest
+const GLOW_OUTER  = 1.70;  // fraction of hit radius where glow fades out
+const GLOW_PEAK_A = 0.45;  // peak alpha of the halo (multiplied by tintT)
+
 // sky items use yFrac; ground items use depth. order back-to-front.
 // layer: 'back' draws before the ground; 'ground' draws after ground but before blades; otherwise after blades.
 const items = [
@@ -37,6 +53,8 @@ let blades = [];
 const audioEls = {};
 const covers = {};
 let nowPlaying = null;
+let tintT = 0;             // 0..1, lerped toward 1 when a track is playing
+let currentTint = null;    // snapshot of the active TRACK_TINTS entry (persists during fade-out)
 
 function setup() {
   createCanvas(windowWidth, windowHeight);
@@ -67,9 +85,7 @@ function makeImage(src) {
   return img;
 }
 
-// Local horizon curve — noise-driven rolling hills. Only rises above the flat line
-// (returns y <= flat horizon) so the ground always extends at least to GROUND_FRAC,
-// keeping mountain bases (anchored to flat horizon) from floating in sky.
+// Only rises above the flat line, never dips — so mountain bases never float in sky.
 function horizonAt(x) {
   const base = height * GROUND_FRAC;
   return base - noise(x * HORIZON_FREQ, 1000) * (height * HORIZON_AMP);
@@ -127,13 +143,54 @@ function seedBlades() {
 }
 
 function draw() {
+  updateTintState();
   drawSky();
   drawItems('back');
   drawGround();
   drawItems('ground');
   drawBlades();
   drawItems('front');
+  drawTint();
   drawAlbumCover();
+}
+
+function updateTintState() {
+  const target = nowPlaying ? 1 : 0;
+  tintT += (target - tintT) * TINT_FADE;
+  if (nowPlaying && TRACK_TINTS[nowPlaying]) currentTint = TRACK_TINTS[nowPlaying];
+}
+
+function drawTint() {
+  if (!currentTint || tintT < 0.002) return;
+  const ctx = drawingContext;
+  ctx.save();
+  // swap to 'soft-light' for gentler, 'color' for full hue replace
+  ctx.globalCompositeOperation = 'overlay';
+  ctx.globalAlpha = tintT * currentTint.alpha;
+  ctx.fillStyle = currentTint.color;
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+}
+
+function drawItemGlow(it) {
+  if (!it.hit || !currentTint || tintT < 0.002) return;
+  const ctx = drawingContext;
+  const h = it.hit;
+  const r = h.rx !== undefined ? Math.max(h.rx, h.ry) : h.r;
+  const { r: cr, g: cg, b: cb } = hexToRgb(currentTint.color);
+  const inner = GLOW_PEAK_A * tintT;
+  const grad = ctx.createRadialGradient(h.cx, h.cy, r * GLOW_INNER, h.cx, h.cy, r * GLOW_OUTER);
+  grad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${inner})`);
+  grad.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(h.cx, h.cy, r * GLOW_OUTER, 0, TWO_PI);
+  ctx.fill();
+}
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
 function drawSky() {
@@ -222,7 +279,9 @@ const drawers = {
 
 function drawItems(layer) {
   for (const it of items) {
-    if ((it.layer || 'front') === layer) drawers[it.kind](it);
+    if ((it.layer || 'front') !== layer) continue;
+    if (nowPlaying === it.track) drawItemGlow(it);
+    drawers[it.kind](it);
   }
 }
 
@@ -231,7 +290,6 @@ function drawSun(it) {
   const s = it.scale || 1;
   const r = 70 * s;
 
-  // soft warm halo extending well beyond the disc
   const outerR = r * 2.5;
   const halo = ctx.createRadialGradient(it.x, it.y, r * 0.75, it.x, it.y, outerR);
   halo.addColorStop(0, 'rgba(250, 221, 195, 0.40)');
@@ -241,7 +299,6 @@ function drawSun(it) {
   ctx.arc(it.x, it.y, outerR, 0, TWO_PI);
   ctx.fill();
 
-  // pastel disc — soft cream center into muted peach edge
   const disc = ctx.createRadialGradient(it.x, it.y - r * 0.2, r * 0.25, it.x, it.y, r);
   disc.addColorStop(0, '#f8f1cf');
   disc.addColorStop(1, '#f7d989');
@@ -258,7 +315,7 @@ function drawMountain(it) {
   const horizonY = height * GROUND_FRAC;
   const s = it.scale || 1;
 
-  // peakH is a fraction of sky height; ox/w are px scaled by s.
+  // peakH = fraction of sky height; ox/w are px scaled by s
   const peaks = [
     { ox: -100, w: 380, peakH: 0.95, color: '#7887a5' },
     { ox:  150, w: 240, peakH: 0.58, color: '#8e99b4' },
@@ -278,7 +335,6 @@ function drawMountain(it) {
     ctx.closePath();
     ctx.fill();
 
-    // snow cap near the peak
     const capH = h * 0.26;
     const capBaseY = apexY + capH;
     const capHalf = halfW * 0.26;
@@ -303,7 +359,7 @@ function drawLake(it) {
 
   ctx.fillStyle = vgradient(it.y - ry, it.y + ry, '#5997c3', '#98c3de');
 
-  // organic shoreline: perturb a ring of points around the ellipse with noise
+  // organic shoreline: ring of points around an ellipse, each radius perturbed by noise
   const steps = 48;
   ctx.beginPath();
   for (let i = 0; i <= steps; i++) {
@@ -392,7 +448,6 @@ function drawMirror(it) {
   const innerRx = bodyW * 0.5 - frameT;
   const innerRy = bodyH * 0.5 - frameT;
 
-  // wooden stand + base
   ctx.strokeStyle = '#5a4a38';
   ctx.lineCap = 'round';
   ctx.lineWidth = 4 * s;
@@ -402,22 +457,19 @@ function drawMirror(it) {
   ctx.ellipse(it.x, it.y, 14 * s, 4 * s, 0, 0, TWO_PI);
   ctx.fill();
 
-  // light-blue frame
   ctx.fillStyle = '#9ec3d8';
   ctx.beginPath();
   ctx.ellipse(it.x, centerY, bodyW * 0.5, bodyH * 0.5, 0, 0, TWO_PI);
   ctx.fill();
 
-  // bright light-blue reflective surface
   ctx.fillStyle = vgradient(centerY - innerRy, centerY + innerRy, '#e2f0f8', '#bedae8');
   ctx.beginPath();
   ctx.ellipse(it.x, centerY, innerRx, innerRy, 0, 0, TWO_PI);
   ctx.fill();
 
-  // pupil that tracks the cursor — clamped to stay inside the inner ellipse,
-  // pinned to the far edge when the cursor is beyond the mirror's reach
-  const FOLLOW = 0.3;   // how strongly the pupil tracks cursor position
-  const MAX_OFF = 0.55; // max fraction of inner radius the pupil can offset by
+  // pupil tracks cursor; clamped inside the inner ellipse, pinned to its edge when far
+  const FOLLOW = 0.3;   // tracking strength
+  const MAX_OFF = 0.55; // max fraction of inner radius
   let offX = (mouseX - it.x) * FOLLOW;
   let offY = (mouseY - centerY) * FOLLOW;
   const edge = Math.sqrt((offX / (innerRx * MAX_OFF)) ** 2 + (offY / (innerRy * MAX_OFF)) ** 2);
@@ -425,8 +477,6 @@ function drawMirror(it) {
   const px = it.x + offX;
   const py = centerY + offY;
 
-  // pupil is a hair lighter than the brightest part of the surface — you almost
-  // can't see it until it drifts over the darker bottom of the gradient
   const pupilR = 6 * s;
   ctx.fillStyle = '#ecf5fb';
   ctx.beginPath();
@@ -495,12 +545,11 @@ function strokeLine(a, b) {
   ctx.stroke();
 }
 
-// Perspective scale for ground items: closer to the viewer (higher depth) = bigger.
+// closer to viewer = bigger
 function depthScale(it) {
   return it.scale * lerp(0.7, 1.3, it.depth);
 }
 
-// Two-stop vertical linear gradient. Used for sky, ground, lake, mirror surface.
 function vgradient(y0, y1, c0, c1) {
   const g = drawingContext.createLinearGradient(0, y0, 0, y1);
   g.addColorStop(0, c0);
@@ -515,8 +564,7 @@ function perpendicular(a, b) {
   return [-dy / len, dx / len];
 }
 
-// Returns true if (x, y) is inside the hit zone. Supports an ellipse hit
-// ({cx, cy, rx, ry}) or a circle hit ({cx, cy, r}).
+// supports ellipse hits ({cx, cy, rx, ry}) and circle hits ({cx, cy, r})
 function hitTest(hit, x, y) {
   if (!hit) return false;
   if (hit.rx !== undefined) {
@@ -549,6 +597,8 @@ function toggleTrack(name) {
     a.currentTime = 0;
     nowPlaying = null;
   } else {
+    // switching tracks: drop tint to 0 so the new color fades in cleanly
+    if (nowPlaying !== null) tintT = 0;
     a.play();
     nowPlaying = name;
   }
